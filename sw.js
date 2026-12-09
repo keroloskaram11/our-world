@@ -1,14 +1,9 @@
-// OUR WORLD service worker — app shell offline.
-const VERSION = 'v19';
+// OUR WORLD service worker — app shell offline + تحديث تلقائي لكل نسخة جديدة.
+// VERSION بيتغير مع كل بيلد، فأي نشر جديد بيعمل كاش جديد ويمسح القديم.
+const VERSION = 'v1796856827909';
 const CACHE = 'ourworld-' + VERSION;
 const BASE = new URL('./', self.location).pathname;
-const SHELL = [
-  BASE,
-  BASE + 'index.html',
-  BASE + 'manifest.json',
-  BASE + 'icon-192.png',
-  BASE + 'icon-512.png',
-];
+const SHELL = [BASE, BASE + 'index.html', BASE + 'manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,6 +21,10 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data === 'skip-waiting') self.skipWaiting();
+});
+
 function put(req, res) {
   if (!res || !res.ok || res.type === 'opaque') return res;
   const copy = res.clone();
@@ -39,10 +38,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // الصفحة نفسها: الشبكة الأول، ولو مفيش نت نفتح آخر نسخة متخزنة.
-  if (req.mode === 'navigate') {
+  // الصفحة نفسها: الشبكة الأول دايمًا (بدون كاش HTTP)، والكاش للأوفلاين بس.
+  if (req.mode === 'navigate' || url.pathname === BASE || url.pathname === BASE + 'index.html') {
     event.respondWith(
-      fetch(req)
+      fetch(req.url, { cache: 'no-store', credentials: 'same-origin' })
         .then((res) => put(req, res))
         .catch(() =>
           caches.match(req)
@@ -53,11 +52,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // الباقي (أيقونات/مانيفست): المخزّن الأول.
+  // ملفات ثابتة (manifest/أيقونات): الكاش الأول.
   event.respondWith(
     caches.match(req).then((hit) =>
-      hit ||
-      fetch(req).then((res) => put(req, res)).catch(() => hit)
+      hit || fetch(req).then((res) => put(req, res)).catch(() => hit)
     )
   );
 });
