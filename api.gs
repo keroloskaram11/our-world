@@ -83,52 +83,52 @@ function me(r) {
   return { me: pub(u), members: members };
 }
 
-/* ---------- firestore over REST ---------- */
-function fsFetch(path, opt) {
-  var o = opt || {};
-  o.headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
-  o.muteHttpExceptions = true;
-  var res = UrlFetchApp.fetch(BASE + path, o);
-  var code = res.getResponseCode();
-  var txt = res.getContentText();
-  if (code === 404) return null;
-  var d = txt ? JSON.parse(txt) : {};
-  if (d.error) throw new Error(d.error.status + ':' + (d.error.message || ''));
-  return d;
+/* ---------- storage: one Google Sheet in the owner's Drive ---------- */
+function db_() {
+  var sp = PropertiesService.getScriptProperties();
+  var id = sp.getProperty('sheetId');
+  if (id) { try { return SpreadsheetApp.openById(id); } catch (e) {} }
+  var ss = SpreadsheetApp.create('OUR WORLD data');
+  sp.setProperty('sheetId', ss.getId());
+  return ss;
 }
-function toFs(o) {
-  var f = {};
-  for (var k in o) {
-    var v = o[k];
-    if (v === null || v === undefined) continue;
-    if (typeof v === 'number') f[k] = { integerValue: String(Math.round(v)) };
-    else if (typeof v === 'boolean') f[k] = { booleanValue: v };
-    else if (Array.isArray(v)) f[k] = { arrayValue: { values: v.map(function (x) { return { stringValue: String(x) }; }) } };
-    else f[k] = { stringValue: String(v) };
+function sheet_(name, cols) {
+  var ss = db_();
+  var sh = ss.getSheetByName(name);
+  if (!sh) { sh = ss.insertSheet(name); sh.appendRow(cols); }
+  return sh;
+}
+function rows_(name, cols) {
+  var v = sheet_(name, cols).getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < v.length; i++) {
+    var o = {};
+    for (var c = 0; c < cols.length; c++) o[cols[c]] = v[i][c];
+    out.push(o);
   }
-  return f;
+  return out;
 }
-function fromFs(d) {
-  var o = {};
-  var f = (d && d.fields) || {};
-  for (var k in f) {
-    var v = f[k];
-    if (v.stringValue !== undefined) o[k] = v.stringValue;
-    else if (v.integerValue !== undefined) o[k] = Number(v.integerValue);
-    else if (v.booleanValue !== undefined) o[k] = v.booleanValue;
-    else if (v.arrayValue !== undefined) o[k] = (v.arrayValue.values || []).map(function (x) { return x.stringValue; });
+function append_(name, cols, o) {
+  sheet_(name, cols).appendRow(cols.map(function (c) { return o[c] === undefined ? '' : o[c]; }));
+}
+function replace_(name, cols, o) {
+  var sh = sheet_(name, cols);
+  var v = sh.getDataRange().getValues();
+  for (var i = 1; i < v.length; i++) {
+    if (String(v[i][0]) === String(o[cols[0]])) {
+      sh.getRange(i + 1, 1, 1, cols.length).setValues([cols.map(function (c) { return o[c] === undefined ? '' : o[c]; })]);
+      return;
+    }
   }
-  return o;
+  append_(name, cols, o);
 }
-function fsSet(path, o) {
-  return fsFetch(path, { method: 'patch', contentType: 'application/json', payload: JSON.stringify({ fields: toFs(o) }) });
-}
+var MSG = ['id', 'authorId', 'authorName', 'text', 'createdAt'];
+var ROOM = ['id', 'game', 'mode', 'status', 'hostId', 'p1', 'p1name', 'p2', 'p2name', 'board', 'turn', 'marks', 'winner', 'version', 'createdAt', 'updatedAt'];
 
 /* ---------- chat ---------- */
 function listMessages(r) {
   auth(r);
-  var d = fsFetch('/spaces/' + SPACE + '/messages?pageSize=200');
-  var rows = ((d && d.documents) || []).map(function (x) { return fromFs(x); });
+  var rows = rows_('messages', MSG);
   rows.sort(function (a, b) { return (a.createdAt || 0) - (b.createdAt || 0); });
   return { rows: rows };
 }
@@ -138,21 +138,20 @@ function sendMessage(r) {
   var text = String(r.text || '').slice(0, 2000);
   if (!text.trim()) return { error: 'empty' };
   var id = newId();
-  fsSet('/spaces/' + SPACE + '/messages/' + id, { id: id, authorId: u.id, authorName: u.name, text: text, createdAt: Date.now() });
+  append_('messages', MSG, { id: id, authorId: u.id, authorName: u.name, text: text, createdAt: Date.now() });
   return { ok: true, id: id };
 }
 
 /* ---------- games: one room model, moves validated here ---------- */
 function listRooms(r) {
   auth(r);
-  var d = fsFetch('/spaces/' + SPACE + '/rooms?pageSize=100');
-  var rows = ((d && d.documents) || []).map(function (x) { return fromFs(x); });
-  return { rows: rows };
+  return { rows: rows_('rooms', ROOM) };
 }
 
 function getRoomObj(id) {
-  var d = fsFetch('/spaces/' + SPACE + '/rooms/' + id);
-  return d ? fromFs(d) : null;
+  var all = rows_('rooms', ROOM);
+  for (var i = 0; i < all.length; i++) if (String(all[i].id) === String(id)) return all[i];
+  return null;
 }
 
 function createRoom(r) {
@@ -164,7 +163,7 @@ function createRoom(r) {
     p1: u.id, p1name: u.name, p2: '', p2name: '',
     board: '.........', turn: u.id, marks: u.id + ':X', winner: '', version: 1, createdAt: Date.now(), updatedAt: Date.now(),
   };
-  fsSet('/spaces/' + SPACE + '/rooms/' + id, room);
+  append_('rooms', ROOM, room);
   return { room: room };
 }
 
@@ -180,7 +179,7 @@ function joinRoom(r) {
   room.marks = room.marks + ',' + u.id + ':O';
   room.version = Number(room.version) + 1;
   room.updatedAt = Date.now();
-  fsSet('/spaces/' + SPACE + '/rooms/' + room.id, room);
+  replace_('rooms', ROOM, room);
   return { room: room };
 }
 
@@ -223,6 +222,6 @@ function move(r) {
   room.turn = w || full ? '' : other;
   room.version = Number(room.version) + 1;
   room.updatedAt = Date.now();
-  fsSet('/spaces/' + SPACE + '/rooms/' + room.id, room);
+  replace_('rooms', ROOM, room);
   return { room: room };
 }
